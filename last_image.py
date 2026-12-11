@@ -148,6 +148,60 @@ def preview_ui_for_loaded_image(image_path, output_dir):
     return {"images": [entry]}
 
 
+def last_saved_image_path(output_dir):
+    """Return the saved image path when the pointer and that file are both on disk."""
+    if not os.path.isfile(pointer_path(output_dir)):
+        return None
+    try:
+        return resolve_last_image_path(output_dir)
+    except RuntimeError:
+        return None
+
+
+def _has_optional_image(image):
+    if image is None:
+        return False
+    shape = getattr(image, "shape", None)
+    if shape is not None and len(shape) >= 1 and int(shape[0]) == 0:
+        return False
+    return True
+
+
+def write_temp_preview_from_image(image):
+    """Write the returned tensor into temp so the node can preview a fallback image."""
+    getter = getattr(folder_paths, "get_temp_directory", None)
+    temp_dir = getter() if callable(getter) else os.path.join(folder_paths.get_output_directory(), "temp")
+    os.makedirs(temp_dir, exist_ok=True)
+    frames = list(_iter_images(image))
+    if not frames:
+        raise RuntimeError("LoboForge Load Last Image: optional image is empty")
+    results = []
+    for index, frame in enumerate(frames):
+        filename = (
+            "loboforge_last_image_preview.png"
+            if len(frames) == 1
+            else f"loboforge_last_image_preview_{index:05}_.png"
+        )
+        dest = os.path.join(temp_dir, filename)
+        _tensor_to_pil(frame).convert("RGB").save(dest, compress_level=1)
+        results.append({
+            "filename": filename,
+            "subfolder": "",
+            "type": "temp",
+        })
+    return {"images": results}
+
+
+def _as_image_batch(image):
+    shape = getattr(image, "shape", None)
+    if shape is not None and len(shape) == 3:
+        unsqueeze = getattr(image, "unsqueeze", None)
+        if callable(unsqueeze):
+            return unsqueeze(0)
+        return np.expand_dims(np.asarray(image), 0)
+    return image
+
+
 def _tensor_to_pil(image):
     array = image.detach().cpu().numpy() if hasattr(image, "detach") else np.asarray(image)
     if array.ndim == 4:
@@ -256,7 +310,14 @@ class LoboForgeLoadLastImage:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {}}
+        return {
+            "required": {},
+            "optional": {
+                "image": ("IMAGE", {
+                    "tooltip": "Used only when no last saved image is on disk. Ignored once a saved image exists.",
+                }),
+            },
+        }
 
     RETURN_TYPES = ("IMAGE", "STRING", "STRING")
     RETURN_NAMES = ("image", "filename", "path")
@@ -266,27 +327,40 @@ class LoboForgeLoadLastImage:
     DESCRIPTION = (
         f"Read {LAST_IMAGE_POINTER_NAME} from the ComfyUI output directory and "
         "load the image it names (the last image written by LoboForge Save Last Image). "
-        "The node shows the loaded image with the same preview Preview Image uses."
+        "If no saved image is on disk, return the optional image input instead. "
+        "The node shows the returned image with the same preview Preview Image uses."
     )
 
-    def load(self):
-        import torch
-
+    def load(self, image=None):
         output_dir = folder_paths.get_output_directory()
-        image_path = resolve_last_image_path(output_dir)
-        image = Image.open(image_path)
-        image = image.convert("RGB")
-        array = np.array(image).astype(np.float32) / 255.0
-        tensor = torch.from_numpy(array).unsqueeze(0)
-        return {
-            "ui": preview_ui_for_loaded_image(image_path, output_dir),
-            "result": (tensor, os.path.basename(image_path), os.path.abspath(image_path)),
-        }
+        image_path = last_saved_image_path(output_dir)
+        if image_path is not None:
+            import torch
+
+            loaded = Image.open(image_path)
+            loaded = loaded.convert("RGB")
+            array = np.array(loaded).astype(np.float32) / 255.0
+            tensor = torch.from_numpy(array).unsqueeze(0)
+            return {
+                "ui": preview_ui_for_loaded_image(image_path, output_dir),
+                "result": (tensor, os.path.basename(image_path), os.path.abspath(image_path)),
+            }
+        if _has_optional_image(image):
+            tensor = _as_image_batch(image)
+            return {
+                "ui": write_temp_preview_from_image(tensor),
+                "result": (tensor, "", ""),
+            }
+        raise RuntimeError(
+            "LoboForge Load Last Image: no saved image on disk and no optional image input"
+        )
 
     @classmethod
-    def IS_CHANGED(cls):
+    def IS_CHANGED(cls, image=None):
         output_dir = folder_paths.get_output_directory()
         path = pointer_path(output_dir)
+        if last_saved_image_path(output_dir) is None:
+            return float("NaN")
         if not os.path.isfile(path):
             return float("NaN")
         digest = hashlib.sha256()

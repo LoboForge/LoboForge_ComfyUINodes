@@ -231,6 +231,102 @@ class LastImagePointerTests(unittest.TestCase):
         finally:
             outside.cleanup()
 
+    def _fake_torch(self):
+        import numpy as np
+
+        class _Arr:
+            def __init__(self, array):
+                self.array = array
+
+            def unsqueeze(self, _dim):
+                return np.expand_dims(self.array, 0)
+
+        return types.SimpleNamespace(from_numpy=lambda array: _Arr(array))
+
+    def test_load_uses_optional_image_when_nothing_saved(self):
+        try:
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow is required to write PNG files")
+
+        import numpy as np
+
+        mod = self._mod()
+        fallback = np.zeros((1, 4, 6, 3), dtype=np.float32)
+        fallback[0, :, :, 0] = 0.25
+        loaded = mod.LoboForgeLoadLastImage().load(image=fallback)
+        tensor, filename, path = loaded["result"]
+        self.assertIs(tensor, fallback)
+        self.assertEqual(filename, "")
+        self.assertEqual(path, "")
+        preview = loaded["ui"]["images"]
+        self.assertEqual(len(preview), 1)
+        self.assertEqual(preview[0]["type"], "temp")
+        self.assertEqual(preview[0]["filename"], "loboforge_last_image_preview.png")
+        self.assertTrue((Path(self.output_dir) / "temp" / preview[0]["filename"]).is_file())
+        optional = mod.LoboForgeLoadLastImage.INPUT_TYPES()["optional"]
+        self.assertIn("image", optional)
+        self.assertEqual(optional["image"][0], "IMAGE")
+
+    def test_load_keeps_saved_image_when_optional_image_is_connected(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is required to load PNG files")
+
+        import numpy as np
+
+        mod = self._mod()
+        image_dir = Path(self.output_dir) / "LoboForge"
+        image_dir.mkdir()
+        image_path = image_dir / "last_image_00004_.png"
+        Image.new("RGB", (6, 4), (10, 20, 30)).save(image_path)
+        mod.write_last_image_pointer(
+            self.output_dir,
+            image_path.name,
+            f"LoboForge/{image_path.name}",
+            str(image_path),
+        )
+        fallback = np.ones((1, 2, 2, 3), dtype=np.float32)
+        with mock.patch.dict(sys.modules, {"torch": self._fake_torch()}):
+            loaded = mod.LoboForgeLoadLastImage().load(image=fallback)
+        tensor, filename, path = loaded["result"]
+        self.assertEqual(filename, "last_image_00004_.png")
+        self.assertEqual(os.path.abspath(path), os.path.abspath(image_path))
+        self.assertIsNot(tensor, fallback)
+        self.assertEqual(tuple(tensor.shape), (1, 4, 6, 3))
+        preview = loaded["ui"]["images"][0]
+        self.assertEqual(preview["filename"], "last_image_00004_.png")
+        self.assertEqual(preview["type"], "output")
+
+    def test_load_errors_when_nothing_saved_and_no_optional_image(self):
+        mod = self._mod()
+        with self.assertRaises(RuntimeError) as ctx:
+            mod.LoboForgeLoadLastImage().load()
+        self.assertIn("no saved image on disk and no optional image input", str(ctx.exception))
+
+    def test_load_uses_optional_image_when_pointer_names_missing_file(self):
+        try:
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow is required to write PNG files")
+
+        import numpy as np
+
+        mod = self._mod()
+        mod.write_last_image_pointer(
+            self.output_dir,
+            "missing_00001_.png",
+            "LoboForge/missing_00001_.png",
+            os.path.join(self.output_dir, "LoboForge", "missing_00001_.png"),
+        )
+        fallback = np.zeros((1, 3, 3, 3), dtype=np.float32)
+        loaded = mod.LoboForgeLoadLastImage().load(image=fallback)
+        tensor, filename, path = loaded["result"]
+        self.assertIs(tensor, fallback)
+        self.assertEqual(filename, "")
+        self.assertEqual(loaded["ui"]["images"][0]["type"], "temp")
+
     def test_nodes_are_registered_with_pack_names(self):
         mod = self._mod()
         self.assertIn("LoboForgeSaveLastImage", mod.NODE_CLASS_MAPPINGS)
