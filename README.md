@@ -29,6 +29,8 @@ See `workflows/H3_Turbo_batchLoop_fixed.json`.
 
 `LoboForge Load Last Image` reads `loboforge_last_image.txt` and loads that image. Use it to reuse a reference from an earlier step (for example the image created in step 1) when rerunning a later step, without recreating the reference.
 
+Both nodes show the image on the node with ComfyUI's built-in `ui.images` preview (the same display Save Image and Preview Image use). Save previews the PNG it just wrote. Load previews the image named by the pointer.
+
 ## H3 batch workflow deps
 
 That workflow uses built-in MiniMax-H3 / sampler / video nodes plus LoboForge batch/save/encode helpers. Community packs that used to be required (rgthree, KJNodes, Lokken, ControlFlowUtils, NVIDIA RTX, H3 PowerLoRA stack, community 3D latent upscaler) are replaced by core nodes or LoboForge stand-ins in `workflow_compat.py`.

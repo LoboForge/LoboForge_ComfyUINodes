@@ -138,6 +138,11 @@ class LastImagePointerTests(unittest.TestCase):
         node = mod.LoboForgeSaveLastImage()
         result = node.save(batch, filename_prefix="LoboForge/last_image")
         self.assertIn("ui", result)
+        preview = result["ui"]["images"]
+        self.assertEqual(len(preview), 2)
+        self.assertEqual(preview[-1]["filename"], result["result"][1])
+        self.assertEqual(preview[-1]["subfolder"], "LoboForge")
+        self.assertEqual(preview[-1]["type"], "output")
         filename, path = result["result"][1], result["result"][2]
         self.assertTrue(filename.endswith(".png"))
         self.assertTrue(os.path.isfile(path))
@@ -193,10 +198,38 @@ class LastImagePointerTests(unittest.TestCase):
 
         fake_torch = types.SimpleNamespace(from_numpy=lambda array: _Arr(array))
         with mock.patch.dict(sys.modules, {"torch": fake_torch}):
-            tensor, filename, path = mod.LoboForgeLoadLastImage().load()
+            loaded = mod.LoboForgeLoadLastImage().load()
+        tensor, filename, path = loaded["result"]
         self.assertEqual(filename, "last_image_00003_.png")
         self.assertEqual(os.path.abspath(path), os.path.abspath(image_path))
         self.assertEqual(tuple(tensor.shape), (1, 4, 6, 3))
+        preview = loaded["ui"]["images"]
+        self.assertEqual(len(preview), 1)
+        self.assertEqual(preview[0]["filename"], "last_image_00003_.png")
+        self.assertEqual(preview[0]["subfolder"], "LoboForge")
+        self.assertEqual(preview[0]["type"], "output")
+        self.assertTrue(mod.LoboForgeLoadLastImage.OUTPUT_NODE)
+        self.assertTrue(mod.LoboForgeSaveLastImage.OUTPUT_NODE)
+
+    def test_load_preview_copies_outside_file_into_temp(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is required to write PNG files")
+
+        mod = self._mod()
+        outside = tempfile.TemporaryDirectory(prefix="loboforge_outside_")
+        try:
+            image_path = Path(outside.name) / "elsewhere.png"
+            Image.new("RGB", (4, 4), (1, 2, 3)).save(image_path)
+            ui = mod.preview_ui_for_loaded_image(str(image_path), self.output_dir)
+            entry = ui["images"][0]
+            self.assertEqual(entry["type"], "temp")
+            self.assertEqual(entry["filename"], "loboforge_last_image_preview.png")
+            copied = Path(self.output_dir) / "temp" / entry["filename"]
+            self.assertTrue(copied.is_file())
+        finally:
+            outside.cleanup()
 
     def test_nodes_are_registered_with_pack_names(self):
         mod = self._mod()

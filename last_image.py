@@ -84,6 +84,70 @@ def resolve_last_image_path(output_dir, text=None):
     )
 
 
+def preview_entry_for_saved_file(filename, subfolder):
+    """UI entry Save Image uses so the frontend shows the file on the node."""
+    return {
+        "filename": filename,
+        "subfolder": subfolder or "",
+        "type": "output",
+    }
+
+
+def preview_entry_for_loaded_path(image_path, output_dir):
+    """Point the node preview at the loaded file when it lives under a ComfyUI media root."""
+    abs_path = os.path.abspath(image_path)
+    roots = [("output", output_dir)]
+    for kind, getter_name in (("input", "get_input_directory"), ("temp", "get_temp_directory")):
+        getter = getattr(folder_paths, getter_name, None)
+        if callable(getter):
+            try:
+                roots.append((kind, getter()))
+            except Exception:
+                pass
+    for kind, root in roots:
+        if not root:
+            continue
+        root_abs = os.path.abspath(root)
+        try:
+            rel = os.path.relpath(abs_path, root_abs)
+        except ValueError:
+            continue
+        if rel.startswith("..") or os.path.isabs(rel):
+            continue
+        subfolder = os.path.dirname(rel).replace("\\", "/")
+        if subfolder == ".":
+            subfolder = ""
+        return {
+            "filename": os.path.basename(abs_path),
+            "subfolder": subfolder,
+            "type": kind,
+        }
+    return None
+
+
+def write_temp_preview(image_path):
+    """Copy the loaded image into the temp directory, the way Preview Image serves a view."""
+    getter = getattr(folder_paths, "get_temp_directory", None)
+    temp_dir = getter() if callable(getter) else os.path.join(folder_paths.get_output_directory(), "temp")
+    os.makedirs(temp_dir, exist_ok=True)
+    filename = "loboforge_last_image_preview.png"
+    dest = os.path.join(temp_dir, filename)
+    with Image.open(image_path) as image:
+        image.convert("RGB").save(dest, compress_level=1)
+    return {
+        "filename": filename,
+        "subfolder": "",
+        "type": "temp",
+    }
+
+
+def preview_ui_for_loaded_image(image_path, output_dir):
+    entry = preview_entry_for_loaded_path(image_path, output_dir)
+    if entry is None:
+        entry = write_temp_preview(image_path)
+    return {"images": [entry]}
+
+
 def _tensor_to_pil(image):
     array = image.detach().cpu().numpy() if hasattr(image, "detach") else np.asarray(image)
     if array.ndim == 4:
@@ -137,7 +201,8 @@ class LoboForgeSaveLastImage:
     DESCRIPTION = (
         "Save the image as PNG under the ComfyUI output directory "
         f"(prefix_#####_.png) and write {LAST_IMAGE_POINTER_NAME} with the last "
-        "saved filename and path. LoboForge Load Last Image reads that file."
+        "saved filename and path. LoboForge Load Last Image reads that file. "
+        "The node shows the saved image with the same preview Save Image uses."
     )
 
     def save(self, images, filename_prefix=DEFAULT_FILENAME_PREFIX, prompt=None, extra_pnginfo=None):
@@ -168,11 +233,7 @@ class LoboForgeSaveLastImage:
             file = f"{filename_with_batch_num}_{counter:05}_.png"
             dest = os.path.join(full_output_folder, file)
             pil.save(dest, compress_level=self.compress_level)
-            results.append({
-                "filename": file,
-                "subfolder": subfolder,
-                "type": "output",
-            })
+            results.append(preview_entry_for_saved_file(file, subfolder))
             last_file = file
             last_path = dest
             counter += 1
@@ -200,10 +261,12 @@ class LoboForgeLoadLastImage:
     RETURN_TYPES = ("IMAGE", "STRING", "STRING")
     RETURN_NAMES = ("image", "filename", "path")
     FUNCTION = "load"
+    OUTPUT_NODE = True
     CATEGORY = "LoboForge"
     DESCRIPTION = (
         f"Read {LAST_IMAGE_POINTER_NAME} from the ComfyUI output directory and "
-        "load the image it names (the last image written by LoboForge Save Last Image)."
+        "load the image it names (the last image written by LoboForge Save Last Image). "
+        "The node shows the loaded image with the same preview Preview Image uses."
     )
 
     def load(self):
@@ -215,7 +278,10 @@ class LoboForgeLoadLastImage:
         image = image.convert("RGB")
         array = np.array(image).astype(np.float32) / 255.0
         tensor = torch.from_numpy(array).unsqueeze(0)
-        return (tensor, os.path.basename(image_path), os.path.abspath(image_path))
+        return {
+            "ui": preview_ui_for_loaded_image(image_path, output_dir),
+            "result": (tensor, os.path.basename(image_path), os.path.abspath(image_path)),
+        }
 
     @classmethod
     def IS_CHANGED(cls):
