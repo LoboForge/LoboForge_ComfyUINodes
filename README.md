@@ -23,6 +23,10 @@ For H3 folder batches:
 
 See `workflows/H3_Turbo_batchLoop_fixed.json`.
 
+## Stitch Images
+
+`LoboForge Stitch Images` accepts optional `image_1`…`image_8` inputs and builds a near-square grid from the connected images (for example 3 images → 2×2 with one empty cell). Empty slots are skipped, so a later image still joins the grid when an earlier slot is unconnected. The node shows the stitched result with ComfyUI's built-in `ui.images` preview.
+
 ## H3 batch workflow deps
 
 That workflow uses built-in MiniMax-H3 / sampler / video nodes plus LoboForge batch/save/encode helpers. Community packs that used to be required (rgthree, KJNodes, Lokken, ControlFlowUtils, NVIDIA RTX, H3 PowerLoRA stack, community 3D latent upscaler) are replaced by core nodes or LoboForge stand-ins in `workflow_compat.py`.
